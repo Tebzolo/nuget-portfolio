@@ -1,0 +1,140 @@
+name: Build, Test & Publish NuGet Packages
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*.*.*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  NUGET_SOURCE: 'https://api.nuget.org/v3/index.json'
+
+jobs:
+  # ── Build & Test ────────────────────────────────────────────
+  build-and-test:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET ${{ env.DOTNET_VERSION }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore dependencies
+        run: dotnet restore NuGetPortfolio.sln
+
+      - name: Build (Release)
+        run: dotnet build NuGetPortfolio.sln --configuration Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test NuGetPortfolio.sln --configuration Release --no-build --verbosity normal --collect:"XPlat Code Coverage"
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
+  # ── Security Scan ───────────────────────────────────────────
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Check for vulnerable packages
+        run: dotnet list NuGetPortfolio.sln package --vulnerable --include-transitive 2>&1 | tee vuln-report.txt
+
+      - name: Upload vulnerability report
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulnerability-report
+          path: vuln-report.txt
+
+  # ── Pack NuGet ──────────────────────────────────────────────
+  pack:
+    name: Pack NuGet Packages
+    runs-on: ubuntu-latest
+    needs: [ build-and-test, security-scan ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Pack CloudOps.Core
+        run: dotnet pack src/CloudOps.Core/CloudOps.Core.csproj --configuration Release --output ./nupkgs
+
+      - name: Pack AzureDevOps.Tools
+        run: dotnet pack src/AzureDevOps.Tools/AzureDevOps.Tools.csproj --configuration Release --output ./nupkgs
+
+      - name: Pack TerraformHelper
+        run: dotnet pack src/TerraformHelper/TerraformHelper.csproj --configuration Release --output ./nupkgs
+
+      - name: Upload NuGet packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-packages
+          path: ./nupkgs/*.nupkg
+
+  # ── Publish to NuGet.org (on tag only) ─────────────────────
+  publish-nuget:
+    name: Publish to NuGet.org
+    runs-on: ubuntu-latest
+    needs: pack
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: nuget-publish
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: nuget-packages
+          path: ./nupkgs
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Push CloudOps.Core to NuGet.org
+        run: dotnet nuget push ./nupkgs/CloudOps.Core.*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source ${{ env.NUGET_SOURCE }} --skip-duplicate
+
+      - name: Push AzureDevOps.Tools to NuGet.org
+        run: dotnet nuget push ./nupkgs/AzureDevOps.Tools.*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source ${{ env.NUGET_SOURCE }} --skip-duplicate
+
+      - name: Push TerraformHelper to NuGet.org
+        run: dotnet nuget push ./nupkgs/TerraformHelper.*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source ${{ env.NUGET_SOURCE }} --skip-duplicate
+
+  # ── Publish PSModules to PowerShell Gallery ─────────────────
+  publish-psgallery:
+    name: Publish to PowerShell Gallery
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: psgallery-publish
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish AzureOps.PSModule
+        shell: pwsh
+        run: |
+          Publish-Module -Path ./powershell/AzureOps.PSModule -NuGetApiKey ${{ secrets.PSGALLERY_API_KEY }} -Verbose
+
+      - name: Publish TerraformOps.PSModule
+        shell: pwsh
+        run: |
+          Publish-Module -Path ./powershell/TerraformOps.PSModule -NuGetApiKey ${{ secrets.PSGALLERY_API_KEY }} -Verbose

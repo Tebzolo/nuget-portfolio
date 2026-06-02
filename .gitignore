@@ -1,0 +1,28 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+*.nupkg
+*.snupkg
+nupkgs/
+TestResults/
+coverage/
+*.coverage
+*.coveragexml
+
+## Secrets
+*.pfx
+*.p12
+appsettings.local.json
+secrets.json
+
+## OS
+.DS_Store
+Thumbs.db
+
+## Editor
+.vscode/
+.idea/
+*.swp
